@@ -325,3 +325,483 @@ Pada main terdapat `fuse_main` yang menjadi function utama library FUSE, tugasny
 
 <img width="1108" height="917" alt="image" src="https://github.com/user-attachments/assets/3bf63397-8345-4eae-b3dc-153abb508819" /><br>  
 <img width="1210" height="513" alt="image" src="https://github.com/user-attachments/assets/26be2ba6-5eaa-4c09-af43-7e38f8871cf6" /><br>  
+
+
+# Soal 2
+## Penjelasan Kode
+### fuse.c
+```c
+#define FUSE_USE_VERSION 31
+#include <fuse.h>       // tulis versi dulu baru include fuse.h
+#include <stdio.h>      // printf, perror
+#include <stdlib.h>     // malloc, free
+#include <string.h>     // memcpy, strlen, strcmp
+#include <errno.h>      // kode error (ENOENT, ENOMEM, dll)
+#include <fcntl.h>      // O_CREAT, O_RDONLY, dll (flag buka file)
+#include <dirent.h>     // opendir, readdir, closedir
+#include <unistd.h>     // pread, pwrite, access, unlink
+#include <sys/stat.h>   // stat, lstat, mkdir
+#include <sys/types.h>  // tipe data seperti off_t, mode_t
+#include <utime.h>      // utimensat (update timestamp)
+#include <time.h>       // struct timespec
+
+#define XOR_KEY     0x76      // key XOR pakai 118 desimal
+#define ENC_EXT     ".enc"    // belakang ditambahkan .enc ...
+#define ENC_EXT_LEN 4         // ...panjang teks tambahan adalah 4
+```
+Bagian pertama adalah import library, kita harus mendefinisikan versi fuse nya sebelum import library fuse, lalu blok selanjutnya merupakan konfigurasi & definisi variabel global.
+```c
+static void build_enc_path(char *buf, size_t size, const char *fuse_path) {
+    char tmp[4096];
+    snprintf(tmp, sizeof(tmp), "%s%s", encrypted_dir, fuse_path);
+    // gabung path folder source dengan path yang diminta user, hasil penggabungan disimpan di tmp
+
+    struct stat st;   // menampung metadata dari OS
+    int is_dir = 0;   // menentukan apakah path berupa folder atau bukan, defaultnya dianggap bukan folder
+
+    if (stat(tmp, &st) == 0 && S_ISDIR(st.st_mode)) {   // panggil stat buat lihat metadata
+        is_dir = 1;                                     // kalau stat berhasil dan st.st_mode ternyata sebuah dir
+    }                                                   // ... ubah flagnya jadi 1
+
+    if (is_dir) {
+        snprintf(buf, size, "%s%s", encrypted_dir, fuse_path); // kalau sebuah dir, tulis ke buf tanpa ditambahkan.enc
+    } else {
+        size_t plen = strlen(fuse_path);
+        if (plen >= (size_t)ENC_EXT_LEN &&
+            strcmp(fuse_path + plen - ENC_EXT_LEN, ENC_EXT) == 0) { // pas dibandingkan ada .enc, tulis apa adanya
+            snprintf(buf, size, "%s%s", encrypted_dir, fuse_path);
+        } else {
+            snprintf(buf, size, "%s%s%s", encrypted_dir, fuse_path, ENC_EXT); // kalau belum ya ditambahkan
+        }
+    }
+}
+
+```
+Selanjutnya ada fungsi `build_enc_path()` yang tugasnya menerjemahkan path yang user lihat menjadi path asli di `encrypted_storage`, cara kerjanya:
+1. Coba gabungkan path tanpa tambahan apapun
+2. Jika path sebuah folder, tidak perlu ditambahkan `.enc`
+3. Jika sebuah file, periksa lagi apakah sudah berakhiran `.enc` atau belum
+   Jika belum ada tambahan `.enc` maka beri tambahan `.enc`
+Fungsi ini punya 3 parameter yaitu, `buf` untuk menyimpan hasil path, lalu ada `size` sebagai kapasitas `buf` dan `fuse_path` yang merupakan path yang diminta user
+```c
+static void enc_path(char *buf, size_t size, const char *fuse_path) {
+    char tmp[4096];
+    snprintf(tmp, sizeof(tmp), "%s%s", encrypted_dir, fuse_path);
+    struct stat st;
+    if (stat(tmp, &st) == 0 && S_ISDIR(st.st_mode)) {
+        snprintf(buf, size, "%s", tmp);
+        return;
+    }
+
+    size_t plen = strlen(fuse_path);
+    if (plen >= (size_t)ENC_EXT_LEN &&
+        strcmp(fuse_path + plen - ENC_EXT_LEN, ENC_EXT) == 0) {
+        snprintf(buf, size, "%s%s", encrypted_dir, fuse_path);
+    } else {
+        snprintf(buf, size, "%s%s%s", encrypted_dir, fuse_path, ENC_EXT);
+    }
+}
+```
+`enc_path()` merupakan versi lebih ringkas, jika path merupakan sebuah folder akan langsung direturn
+```c
+static void xor_buffer(char *buf, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        buf[i] ^= XOR_KEY;
+    }
+}
+```
+Di sini letak fungsi enkripsi XORnya
+```c
+static int xorfs_getattr(const char *path, struct stat *stbuf) {
+    char enc[4096];
+    enc_path(enc, sizeof(enc), path);  // buat path 
+
+    int res = lstat(enc, stbuf);       // ambil info dari path yang sudah diberi .enc
+    if (res == -1) return -errno;
+
+    stbuf->st_uid = 0;   // paksa uid dan gid supaya 0 yang artinya file jadi milik root
+    stbuf->st_gid = 0;   // ... supaya semua file di fuse_mount terlihat seperti milik root
+
+    stbuf->st_atime = 0; // paksa semua timestamp jadi 0 mengikuti ketentuan soal
+    stbuf->st_mtime = 0;
+    stbuf->st_ctime = 0;
+
+    if (S_ISDIR(stbuf->st_mode)) {  // ukuran folder dipaksa 0 supaya menyesuaikan contoh output di soal
+        stbuf->st_size = 0;
+    }
+
+    return 0;
+}
+```
+Fuse operation pertama : getattr, misal ketika user menjalankan perintah `ls -l`, maka fungsi ini akan membaca path, mengambil info dari OS, dan memodifikasi beberapa info sebelum dikembalikan
+```c
+static int xorfs_access(const char *path, int mask) {
+    char enc[4096];
+    enc_path(enc, sizeof(enc), path);
+
+    int res = access(enc, mask);
+    if (res == -1) return -errno;
+    return 0;
+}
+```
+Fungsi ini memeriksa apakah pengirim request memiliki akses, jika return -1 artinya pengirim request tidak punya akses
+```c
+static int xorfs_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
+                         off_t offset, struct fuse_file_info *fi) {
+    (void) offset;
+    (void) fi;
+
+    char enc[4096];
+    enc_path(enc, sizeof(enc), path);
+
+    DIR *dp = opendir(enc);
+    if (!dp) return -errno;
+
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL) {
+        struct stat st;
+        memset(&st, 0, sizeof(st));
+        st.st_ino  = de->d_ino;
+        st.st_mode = de->d_type << 12; // ubah tipe dari format bawaan dirent ke format stat
+
+        char display_name[256];
+        strncpy(display_name, de->d_name, sizeof(display_name) - 1); // salin nama file asli
+        display_name[sizeof(display_name) - 1] = '\0';               // belakangnya dikasih \0
+
+        size_t nlen = strlen(display_name);
+        if (nlen > (size_t)ENC_EXT_LEN &&
+            strcmp(display_name + nlen - ENC_EXT_LEN, ENC_EXT) == 0) {
+            display_name[nlen - ENC_EXT_LEN] = '\0';  // hapus .enc terus belakangnya dikasih \0
+        }
+
+        if (filler(buf, display_name, &st, 0)) break; // tambahkan display_name yang sudah dipotong, simpan ke buf
+    }                                                 // ... untuk ditampilkan
+
+    closedir(dp);
+    return 0;
+}
+```
+Fungsi untuk memotong `.enc` sebelum ditampilkan ke user
+```c
+static int xorfs_mkdir(const char *path, mode_t mode) {
+    char enc[4096];
+    snprintf(enc, sizeof(enc), "%s%s", encrypted_dir, path);
+
+    int res = mkdir(enc, mode);
+    if (res == -1) return -errno;
+    return 0;
+}
+
+static int xorfs_rmdir(const char *path) {
+    char enc[4096];
+    snprintf(enc, sizeof(enc), "%s%s", encrypted_dir, path);
+
+    int res = rmdir(enc);
+    if (res == -1) return -errno;
+    return 0;
+}
+```
+Di sini ada fungsi mkdir untuk membuat direktori dengan parameter path dan mode, lalu ada rmdir untuk menghapus direktori dengan parameter path yang akan dihapus
+```c
+static int xorfs_create(const char *path, mode_t mode, struct fuse_file_info *fi) {
+    char enc[4096];
+    enc_path(enc, sizeof(enc), path);
+
+    int fd = open(enc, fi->flags | O_CREAT | O_TRUNC, mode);
+    if (fd == -1) return -errno;
+
+    fi->fh = fd; // simpan fd ke fh, fh : file handle
+    return 0;
+}
+```
+Tiap kali user membuat file baru di fuse_mount, fungsi ini akan membuat file kosong di `encrypted_storage`, lalu memanggil fungsi `enc_path()` untuk menambahkan `.enc`. Parameternya pakai path, mode dan fuse_file_info.  
+`fi->flags | O_CREAT | O_TRUNC` maksudnya :
+- Pakai flag baca / tulis dari user
+- Kalau belum ada filenya maka buatv baru
+- Kalau sudah ada maka kosongkan isi filenya dulu
+```c
+  static int xorfs_open(const char *path, struct fuse_file_info *fi) {
+    char enc[4096];
+    enc_path(enc, sizeof(enc), path);
+
+    int fd = open(enc, fi->flags);
+    if (fd == -1) return -errno;
+
+    fi->fh = fd;
+    return 0;
+}
+```
+Fungsi ini unutk membuka file yang sudah ada di `fuse_mount`, open tidak membuat file baru, open hanya membuka file yang sudah ada, tidak perlu menggunakan parameter mode karena sudah di set waktu file dibuat pada `create()`
+```c
+static int xorfs_read(const char *path, char *buf, size_t size, off_t offset,
+                      struct fuse_file_info *fi) {
+    (void) path;
+
+    int res = pread(fi->fh, buf, size, offset);
+    if (res == -1) return -errno;
+
+    xor_buffer(buf, res); 
+    return res;// res : jumlah byte yang berhasil dibaca
+}
+```
+Fungsi ini dipanggil tiap user membaca issi file lewat fuse_mount, di sinilah deskripsi terjadi dengan memanggil fungsi `XOR_buffer()` yang sebelumnya dibuat. Terdapat fungsi bawaan `pread` yang berbeda dari read biasa karena `pread` bisa membaca dari posisi offset tertentu 
+```c
+static int xorfs_write(const char *path, const char *buf, size_t size, off_t offset,
+                       struct fuse_file_info *fi) {
+    (void) path;
+
+    char *enc_buf = malloc(size);  // alokasi ruang untuk enkripsi
+    if (!enc_buf) return -ENOMEM;
+
+    memcpy(enc_buf, buf, size);    // copy isi buf ( input user ) ke enc_buf
+    xor_buffer(enc_buf, size);     // panggil fungsi unutk enkripsi
+
+    int res = pwrite(fi->fh, enc_buf, size, offset); // tulis hasilnya ke file handler
+    free(enc_buf);                                   // wadah untuk enkripsi dihapus karena sudah tidak terpakai
+
+    if (res == -1) return -errno;
+    return res;
+}
+```
+Fungsi ini dipanggil tiap kali user menulis ke file lewat fuse_mount, parameternya ada path, buf tempat menyimpan input dari user dll.
+```C
+// truncate: potong ukuran file
+static int xorfs_truncate(const char *path, off_t size) {
+    char enc[4096];
+    enc_path(enc, sizeof(enc), path);
+
+    int res = truncate(enc, size);
+    if (res == -1) return -errno;
+    return 0;
+}
+
+// unlink: hapus file
+static int xorfs_unlink(const char *path) {
+    char enc[4096];
+    enc_path(enc, sizeof(enc), path);
+
+    int res = unlink(enc);
+    if (res == -1) return -errno;
+    return 0;
+}
+
+// utimens: update timestamp
+static int xorfs_utimens(const char *path, const struct timespec ts[2]) {
+    char enc[4096];
+    enc_path(enc, sizeof(enc), path);
+
+    int res = utimensat(AT_FDCWD, enc, ts, AT_SYMLINK_NOFOLLOW);
+    if (res == -1) return -errno;
+    return 0;
+}
+
+// release: tutup file descriptor
+static int xorfs_release(const char *path, struct fuse_file_info *fi) {
+    (void) path;
+    close(fi->fh);
+    return 0;
+}
+```
+Truncate memotong file jadi sepanjang `size` byte. Kalau `size` lebih kecil dari isi file sekarang, sisanya dibuang. Kalau `size` lebih besar, file dipanjangkan dengan byte nol. Tidak perlu enkripsi karena tidak ada data baru yang ditulis.  
+
+Fungsi kedua untuk menghapus file dari encrypted_storage. unlink namanya aneh tapi artinya simpel: putus hubungan antara nama file dan datanya di disk. Kalau tidak ada yang pakai lagi, datanya ikut terhapus. Tidak perlu enkripsi karena tidak baca/tulis isi file.  
+
+`utimens()` mengupdate waktu akses dan modifikasi file. ts[0] = waktu akses, ts[1] = waktu modifikasi. AT_FDCWD artinya pakai direktori kerja saat ini sebagai referensi. AT_SYMLINK_NOFOLLOW artinya kalau filenya adalah symlink (file shortcut yang isinya cuma nunjuk alamat file asli, update symlink-nya langsung, file asli nggak perlu diupdate  
+
+Finally `release()` untuk menutup file descriptor yang dibuka sejak open/create. Tidak ada return error karena close hampir tidak pernah gagal dan FUSE tidak mengharapkan error dari release. Ini pasangan wajib dari open: setiap file yang dibuka harus ditutup.
+
+---
+
+### Dockerfile
+```c
+FROM ubuntu:latest
+
+# Install dependencies yang dibutuhkan server
+RUN apt-get update && apt-get install -y \         // refresh daftar paket tersedia dan installl tanpa tunggu konfirmasi
+    libfuse2 \                                     // install libfuse
+    fuse \
+    && rm -rf /var/lib/apt/lists/*                 // hapus cache setelah install selesai
+
+WORKDIR /app                                       // workdir ada di /app, kalau folder blm ada, buat otomatis
+COPY server /app/server                            // copy file server, masukin container app
+RUN chmod +x /app/server                           // kasih permission execute buat /app/server
+RUN mkdir -p /app/db                               // keterangan di bawah
+EXPOSE 9000                                        // deklarasikan container punya pintu di port 9000
+CMD ["/app/server"]                                // jalankan server saat container jalan
+```
+`RUN mkdir -p /app/db` membuat folder /app/db di dalam container. Folder ini nantinya akan jadi titik temu antara container dan dunia luar lewat bind mount. -p artinya buat semua folder parent yang belum ada sekalian. Isi folder ini tidak penting untuk saat ini, karena nanti saat container jalan, folder ini akan "ditimpa" oleh isi fuse_mount dari luar.
+
+---
+### client.c
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+
+#define SERVER_IP   "127.0.0.1"
+#define SERVER_PORT 9000
+#define BUF_SIZE    4096
+
+int main() {
+    int sock;
+    struct sockaddr_in server_addr;
+    char send_buf[BUF_SIZE];
+    char recv_buf[BUF_SIZE];
+    int n;
+
+    // Buat socket
+    sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) {
+        perror("socket");
+        exit(EXIT_FAILURE);
+    }
+
+    // Konfigurasi alamat server
+    memset(&server_addr, 0, sizeof(server_addr));
+    server_addr.sin_family      = AF_INET;
+    server_addr.sin_port        = htons(SERVER_PORT);
+    server_addr.sin_addr.s_addr = inet_addr(SERVER_IP);
+
+    // Konek ke server
+    if (connect(sock, (struct sockaddr *)&server_addr, sizeof(server_addr)) < 0) {
+        perror("connect");
+        close(sock);
+        exit(EXIT_FAILURE);
+    }
+
+    printf("Terhubung ke server %s:%d\n", SERVER_IP, SERVER_PORT);
+    printf("Ketik perintah (contoh: HELP, LIST DATABASE, EXIT untuk keluar):\n\n");
+
+    // Loop interaktif
+    while (1) {
+        printf("> ");
+        fflush(stdout);
+
+        // Baca input dari user
+        if (fgets(send_buf, sizeof(send_buf), stdin) == NULL) break;
+
+        // Trim newline
+        send_buf[strcspn(send_buf, "\n")] = '\0';
+
+        // Keluar jika user ketik EXIT
+        if (strcasecmp(send_buf, "EXIT") == 0) {
+            printf("Keluar...\n");
+            break;
+        }
+
+        // Tambahkan newline sebelum kirim ke server
+        strcat(send_buf, "\n");
+
+        // Kirim ke server
+        if (send(sock, send_buf, strlen(send_buf), 0) < 0) {
+            perror("send");
+            break;
+        }
+
+        // Terima response dari server
+        memset(recv_buf, 0, sizeof(recv_buf));
+        n = recv(sock, recv_buf, sizeof(recv_buf) - 1, 0);
+        if (n < 0) {
+            perror("recv");
+            break;
+        } else if (n == 0) {
+            printf("Server menutup koneksi.\n");
+            break;
+        }
+
+        recv_buf[n] = '\0';
+        printf("%s", recv_buf);
+    }
+
+    close(sock);
+    return 0;
+}
+```
+Program ini adalah antarmuka pengguna — yang dijalankan di terminal untuk berkomunikasi dengan server. Cara kerjanya seperti aplikasi chat: ketikaketik perintah, dikirim ke server lewat jaringan, server membalas dan user akan membaca balasannya. Terus begitu sampai user ketik EXIT. Tidak ada enkripsi di sini karena client.c hanya tukang kirim dan terima pesan lewat TCP port 9000. Urutannya seperti prosedur sock dan server pada umumnya:
+1. Panggil `socket` untuk membuat sock
+2. Konfigurasi alamat server
+3. `Connect` ke server
+4. Fungsi while yang di dalamnya ada :
+   - Baca input
+   - Trim newline sebelum perintah dijalankan
+   - Keluar jika user mengetik EXIT
+   - Tambahkan newline dan `send` ke server
+   - Terima respons dari server dengan `recv`
+
+## Output
+### FUSE
+1. Compile program FUSE
+2. Jalankan file executable `fuse` dengan mounting point `fuse_mount`
+3. Periksa apakah `fuse_mount` sudah menjadi mounting point
+4. Tree
+5. Tambahkan direktori `test` ke `encrypted_storage`
+6. Tree lagi, kali ini seharusnya muncul folder `tests` yang sama pada `fuse_mount`
+7. Masuk ke folder `fuse_mount`
+8. Buat file `a.txt`, tulis pesan di dalamnya
+9. Tulis pesan dalam `test/test.txt`
+10. Lihat list folder `fuse_mount` setelah ditambahi file
+11. Lihat juga informasi detailnya
+12. Lihat isi folder `tests`
+13. Hapus seluruh isi folder `fuse_mount`
+14. Cek apakah isi `fuse_mount` sudah kosong
+<img width="1269" height="842" alt="image" src="https://github.com/user-attachments/assets/52ba2b9e-f870-48bd-a82c-ad3bb2d61668" /><br>
+
+15. Tree lagi, maka isi encrypted_storage akan menyesuaikan
+16. Buat folder & file pada `fuse_mount`
+17. Tree, folder & file yang sama akan muncul pada `encrypted_storage`
+18. Baca isi file pada `encrypted_storage`, file sudah harus dienkripsi
+19. Baca isi file pada `fuse_mount`, file harus berupa pesan asli
+<img width="1016" height="701" alt="image" src="https://github.com/user-attachments/assets/d2af1f05-b618-4ee0-a9fa-c7954116a49e" /><br>  
+
+20. Prasyarat soal point D
+    Sebagai checker bahwa fuse berhasil, buat direktori "tests" didalam encrypted_storage. Download file "notes.csv.env" ke dalam direktori tests. Pastikan isi file terbaca pada mount point "fuse_mount"  
+
+<img width="1278" height="432" alt="image" src="https://github.com/user-attachments/assets/bf4458a1-bf37-4e76-ae47-3c36ee1d3d1c" /><br>  
+
+### Containerization
+`sudo docker run` dijalankan sebagai root, tapi fuse_mount di-mount oleh user biasa. Root tidak bisa akses FUSE mount point milik user lain secara default. Solusinya edit /etc/`fuse.conf` dengan menjalankan `sudo nano /etc/fuse.conf` di terminal  
+<br>  
+-- Cari baris ini
+#user_allow_other
+<br>  
+-- Hapus tanda # jadi:
+user_allow_other
+<br>  
+1. Umount karena docker tidak bisa membaca mounting point
+   ```
+   fusermount -u fuse_mount
+   ```
+2. Mount ulang dengan flag -o allow_other
+   ```
+   ./fuse fuse_mount -o allow_other
+   ```
+3. Hapus jika masih ada image lain yang masih aktif
+4. Create image db_app dengan port 9000
+5. Cek apakah image berhasil dibuat
+6. Cek container tersedia
+7. Cek port yang sedang listening
+<br>  
+<img width="1277" height="385" alt="image" src="https://github.com/user-attachments/assets/ccbf007b-41cd-4d31-bd46-58c69577ea0a" /><br>  
+
+### Integration
+1. Jalankan file executable client
+2. Ketik perintah dalam container
+3. Periksa struktur folder, maka akan muncul history.log
+<br>
+<img width="671" height="768" alt="image" src="https://github.com/user-attachments/assets/62366616-9f66-4fdd-ac7a-872fb79caa61" /><br>  
+
+
+
+
+
+
+
+
+
+
+
+
+---
