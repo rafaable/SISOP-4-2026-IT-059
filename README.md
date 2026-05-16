@@ -763,11 +763,11 @@ Program ini adalah antarmuka pengguna — yang dijalankan di terminal untuk berk
 
 ### Containerization
 `sudo docker run` dijalankan sebagai root, tapi fuse_mount di-mount oleh user biasa. Root tidak bisa akses FUSE mount point milik user lain secara default. Solusinya edit /etc/`fuse.conf` dengan menjalankan `sudo nano /etc/fuse.conf` di terminal  
-<br>  
--- Cari baris ini
+
+-- Cari baris ini  
 #user_allow_other
 <br>  
--- Hapus tanda # jadi:
+-- Hapus tanda # jadi:  
 user_allow_other
 <br>  
 1. Umount karena docker tidak bisa membaca mounting point
@@ -792,16 +792,3 @@ user_allow_other
 3. Periksa struktur folder, maka akan muncul history.log
 <br>
 <img width="671" height="768" alt="image" src="https://github.com/user-attachments/assets/62366616-9f66-4fdd-ac7a-872fb79caa61" /><br>  
-
-
-
-
-
-
-
-
-
-
-
-
----
